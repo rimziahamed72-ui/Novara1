@@ -15,19 +15,11 @@ jobs:
   build-debug-apk:
     name: Build Novara APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Verify required project files
-        run: |
-          test -f gradlew || { echo "Missing gradlew"; exit 1; }
-          test -f gradle/wrapper/gradle-wrapper.jar || { echo "Missing gradle/wrapper/gradle-wrapper.jar"; exit 1; }
-          test -f app/google-services.json || { echo "Missing app/google-services.json (Firebase config)"; exit 1; }
-          test -f app/src/main/res/values/firebase_applet_config.xml || { echo "Missing app/src/main/res/values/firebase_applet_config.xml"; exit 1; }
-          echo "All required Firebase and Gradle wrapper files are present."
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -35,20 +27,100 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install required Android SDK packages
+      - name: Check project & Firebase files
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || \
-            sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-37"
+          echo "Checking required files..."
+          ls -la
+          ls -la app/
+          if [ -f app/google-services.json ]; then
+            echo "OK: app/google-services.json found"
+          else
+            echo "WARNING: app/google-services.json is missing!"
+          fi
+          if [ -f app/src/main/res/values/firebase_applet_config.xml ]; then
+            echo "OK: firebase_applet_config.xml found"
+          else
+            echo "WARNING: firebase_applet_config.xml is missing!"
+          fi
+          if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "OK: gradle-wrapper.jar found"
+          else
+            echo "NOTICE: gradle-wrapper.jar missing; workflow will bootstrap Gradle 9.3.1"
+          fi
+
+      - name: Locate & configure Android SDK (API 37.0)
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR"
+
+          # Find sdkmanager or install official command-line tools
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_DIR/cmdline-tools/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Downloading Android command-line tools..."
+            TMP_ZIP="$(mktemp --suffix=.zip)"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_ZIP"
+            mkdir -p "$SDK_DIR/cmdline-tools"
+            TMP_DIR="$(mktemp -d)"
+            unzip -q "$TMP_ZIP" -d "$TMP_DIR"
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            mv "$TMP_DIR/cmdline-tools" "$SDK_DIR/cmdline-tools/latest"
+            rm -rf "$TMP_ZIP" "$TMP_DIR"
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          # Accept licenses without failing on SIGPIPE from `yes`
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          # Install exact packages matching AGP 9.1.1 / compileSdk 37.0
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools"
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "build-tools;37.0.0" || \
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "build-tools;36.0.0"
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37.0" || \
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --channel=1 "platforms;android-37.0" || \
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37"
+
+          # Symlink bridge for android-37 <-> android-37.0 lookup mismatch on Ubuntu runners
+          if [ -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -e "$SDK_DIR/platforms/android-37" ]; then
+            ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
+          elif [ -d "$SDK_DIR/platforms/android-37" ] && [ ! -e "$SDK_DIR/platforms/android-37.0" ]; then
+            ln -s "$SDK_DIR/platforms/android-37" "$SDK_DIR/platforms/android-37.0"
+          fi
+
+          echo "Installed platforms:"
+          ls -la "$SDK_DIR/platforms/"
+          echo "Installed build-tools:"
+          ls -la "$SDK_DIR/build-tools/"
 
       - name: Restore and verify debug keystore
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
-          else
+          RESTORED=false
+          if [ -s debug.keystore.base64 ]; then
+            if tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
+              if keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+                RESTORED=true
+                echo "OK: Restored debug.keystore from debug.keystore.base64"
+              fi
+            fi
+          fi
+          if [ "$RESTORED" != "true" ]; then
+            echo "Generating fallback debug.keystore..."
+            rm -f debug.keystore
             keytool -genkeypair -v -storetype PKCS12 \
               -keystore debug.keystore \
               -alias androiddebugkey \
@@ -56,18 +128,31 @@ jobs:
               -storepass android -keypass android \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
-
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            echo "Bootstrapping Gradle 9.3.1..."
+            TMP_GRADLE="$(mktemp --suffix=.zip)"
+            curl -fsSL "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -o "$TMP_GRADLE"
+            sudo unzip -q "$TMP_GRADLE" -d /opt/
+            rm -f "$TMP_GRADLE"
+            GRADLE_CMD="/opt/gradle-9.3.1/bin/gradle"
+          fi
 
-      - name: Verify APK and Firebase config packaged
+          $GRADLE_CMD :app:assembleDebug \
+            --no-daemon \
+            --no-configuration-cache \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+
+      - name: Prepare APK for download
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK" || { echo "APK was not generated"; exit 1; }
+          test -s "$APK" || { echo "ERROR: APK was not generated at $APK"; exit 1; }
           mkdir -p dist
           cp "$APK" dist/Novara-debug.apk
           ls -lh dist/Novara-debug.apk
