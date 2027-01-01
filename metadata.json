@@ -1,0 +1,6 @@
+{
+  "name": "Novara",
+  "description": "Universal mobile AI operator with live screen awareness, AccessibilityService cursor control, voice & text agent, drawing canvas, custom providers, and offline workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

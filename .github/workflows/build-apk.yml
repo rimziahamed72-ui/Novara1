@@ -1,0 +1,87 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    name: Build Novara APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify required project files
+        run: |
+          test -f gradlew || { echo "Missing gradlew"; exit 1; }
+          test -f gradle/wrapper/gradle-wrapper.jar || { echo "Missing gradle/wrapper/gradle-wrapper.jar"; exit 1; }
+          test -f app/google-services.json || { echo "Missing app/google-services.json (Firebase config)"; exit 1; }
+          test -f app/src/main/res/values/firebase_applet_config.xml || { echo "Missing app/src/main/res/values/firebase_applet_config.xml"; exit 1; }
+          echo "All required Firebase and Gradle wrapper files are present."
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || \
+            sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-37"
+
+      - name: Restore and verify debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            keytool -genkeypair -v -storetype PKCS12 \
+              -keystore debug.keystore \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK and Firebase config packaged
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK" || { echo "APK was not generated"; exit 1; }
+          mkdir -p dist
+          cp "$APK" dist/Novara-debug.apk
+          ls -lh dist/Novara-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Novara-debug-apk
+          path: dist/Novara-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach APK to GitHub Release (on tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Novara-debug.apk

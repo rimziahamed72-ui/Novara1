@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Novara</string>
+    <string name="accessibility_service_label">Novara AI Operator Control</string>
+    <string name="accessibility_service_description">Allows Novara to observe visible UI structure (excluding password fields) and perform authorized taps, scrolls, navigation, and text input only while you actively run an operator task. You can pause or stop automation at any time.</string>
+    <string name="capture_notification_channel_name">Screen Awareness</string>
+    <string name="capture_notification_title">Novara screen capture active</string>
+    <string name="capture_notification_text">Sharing screen frames for live operator awareness. Tap Stop to end immediately.</string>
+    <string name="action_stop_capture">Stop</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_live">Live</string>
+    <string name="nav_draw">Draw</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_history">History</string>
+    <string name="nav_test_lab">Test Lab</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_hub">Hub</string>
+</resources>
